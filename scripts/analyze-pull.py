@@ -1,33 +1,62 @@
 #!/usr/bin/env python3
-"""Upstream Pull Reconciliation Analysis - detects overlapping file conflicts before merge/rebase."""
+"""Upstream Pull Reconciliation Analysis - detects overlapping file conflicts before merge/rebase.
+
+Exit codes: 0 = no overlaps, 1 = overlapping files found, 2 = setup or input error.
+"""
+from __future__ import annotations
+
 import argparse
 import os
 import sys
 
+# Don't leave __pycache__ in the user's project (it would count as a changed file)
+sys.dont_write_bytecode = True
+
 # Add lib to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "lib"))
 
-from guard import ensure_log_dir, run_cmd, write_log
+from guard import (  # noqa: E402
+    GuardError,
+    branch_names,
+    ensure_log_dir,
+    load_config,
+    run_git,
+    validate_ref,
+    write_log,
+)
 
 
-def analyze(target_branch: str) -> int:
-    log_dir = ensure_log_dir()
+def analyze(target_branch: str, remote: str = "origin") -> list[str]:
+    validate_ref(target_branch)
+    try:
+        run_git(["remote", "get-url", remote])
+    except GuardError as exc:
+        raise GuardError(
+            f"No '{remote}' remote configured. Add one with: git remote add {remote} <url>"
+        ) from exc
 
-    run_cmd(f"git fetch origin {target_branch}")
-    base_hash = run_cmd(f"git merge-base HEAD origin/{target_branch}")
-    local_hash = run_cmd("git rev-parse HEAD")
-    upstream_hash = run_cmd(f"git rev-parse origin/{target_branch}")
+    upstream_ref = f"{remote}/{target_branch}"
+    try:
+        run_git(["fetch", remote, target_branch])
+    except GuardError as exc:
+        raise GuardError(f"Could not fetch '{target_branch}' from '{remote}': {exc}") from exc
 
-    local_files = set(run_cmd(f"git diff --name-only {base_hash} HEAD").splitlines())
-    upstream_files = set(run_cmd(f"git diff --name-only {base_hash} origin/{target_branch}").splitlines())
+    base_hash = run_git(["merge-base", "HEAD", upstream_ref])
+    local_hash = run_git(["rev-parse", "HEAD"])
+    upstream_hash = run_git(["rev-parse", upstream_ref])
 
-    overlapping = sorted(local_files.intersection(upstream_files))
+    local_files = set(run_git(["diff", "--name-only", base_hash, "HEAD"]).splitlines())
+    upstream_files = set(run_git(["diff", "--name-only", base_hash, upstream_ref]).splitlines())
+    local_files.discard("")
+    upstream_files.discard("")
+
+    overlapping = sorted(local_files & upstream_files)
 
     report = f"""# Upstream Pull Reconciliation Analysis
 
 ## Synchronization Metadata
 - Local HEAD: `{local_hash[:7]}`
-- Upstream (`origin/{target_branch}`): `{upstream_hash[:7]}`
+- Upstream (`{upstream_ref}`): `{upstream_hash[:7]}`
 - Common Ancestor Base: `{base_hash[:7]}`
 
 ## Divergence Metrics
@@ -43,13 +72,25 @@ def analyze(target_branch: str) -> int:
     else:
         report += "No file overlaps detected. Clean rebase/merge expected.\n"
 
-    log_path = write_log(log_dir, "LAST_PULL_ANALYSIS.md", report)
+    log_path = write_log(ensure_log_dir(), "LAST_PULL_ANALYSIS.md", report)
     print(f"Analysis written to {log_path} | Overlaps: {len(overlapping)}")
-    return len(overlapping)
+    return overlapping
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Analyze upstream pull for conflicts")
+    parser.add_argument(
+        "--target", default=None, help="Target branch (default: branches.dev from config, else 'dev')"
+    )
+    args = parser.parse_args()
+    try:
+        target = args.target or branch_names(load_config())[1]
+        overlapping = analyze(target)
+    except GuardError as exc:
+        print(f"agent-guard error: {exc}", file=sys.stderr)
+        return 2
+    return 1 if overlapping else 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Analyze upstream pull for conflicts")
-    parser.add_argument("--target", default="dev", help="Target branch to analyze (default: dev)")
-    args = parser.parse_args()
-    sys.exit(analyze(args.target))
+    sys.exit(main())

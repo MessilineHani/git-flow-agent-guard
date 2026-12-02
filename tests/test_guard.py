@@ -1,53 +1,49 @@
-"""Tests for git-flow-agent-guard shared utilities."""
+"""Unit tests for git-flow-agent-guard shared utilities."""
+import json
 import os
 import sys
-import tempfile
-import shutil
-from pathlib import Path
+
 import pytest
 
-# Add scripts/lib to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts", "lib"))
 
-from guard import (
-    run_cmd, ensure_log_dir, load_config, get_git_diff_stat, get_changed_files,
-    calculate_revert_cost, calculate_risk_scores, calculate_blast_radius,
-    auto_merge_allowed, write_log, run_verification_commands
+from guard import (  # noqa: E402
+    DEFAULT_REVERT_COST_PATTERNS,
+    GuardError,
+    auto_merge_allowed,
+    branch_names,
+    calculate_blast_radius,
+    calculate_revert_cost,
+    calculate_risk_scores,
+    ensure_log_dir,
+    load_config,
+    run_git,
+    run_shell,
+    run_verification_commands,
+    validate_ref,
+    verification_allows_merge,
+    write_log,
 )
+
+NO_DEFAULTS = {"risk": {"use_default_patterns": False}}
 
 
 class TestCalculateRiskScores:
-    """Tests for risk score calculation."""
-
     def test_low_risk_few_files(self):
-        dev_risk, main_risk = calculate_risk_scores(1)
-        assert dev_risk == 1
-        assert main_risk == 2
+        assert calculate_risk_scores(1) == (1, 2)
 
     def test_medium_risk(self):
-        dev_risk, main_risk = calculate_risk_scores(6)
-        assert dev_risk == 3
-        assert main_risk == 4
+        assert calculate_risk_scores(6) == (3, 4)
 
     def test_high_risk_many_files(self):
-        dev_risk, main_risk = calculate_risk_scores(15)
-        assert dev_risk == 5
-        assert main_risk == 5  # capped at 5
+        assert calculate_risk_scores(15) == (5, 5)
 
     def test_risk_bounds(self):
-        # Test lower bound
-        dev_risk, _ = calculate_risk_scores(0)
-        assert dev_risk == 1
-
-        # Test upper bound
-        dev_risk, main_risk = calculate_risk_scores(100)
-        assert dev_risk == 5
-        assert main_risk == 5
+        assert calculate_risk_scores(0)[0] == 1
+        assert calculate_risk_scores(100) == (5, 5)
 
 
 class TestCalculateBlastRadius:
-    """Tests for blast radius calculation."""
-
     def test_low_blast_radius(self):
         assert calculate_blast_radius(1) == "LOW"
         assert calculate_blast_radius(4) == "LOW"
@@ -62,199 +58,151 @@ class TestCalculateBlastRadius:
 
 
 class TestAutoMergeAllowed:
-    """Tests for auto-merge decision matrix."""
+    @pytest.mark.parametrize("risk", [1, 2, 3])
+    @pytest.mark.parametrize("revert", ["LOW", "MEDIUM"])
+    def test_risk_1_3_allows_unless_high_revert(self, risk, revert):
+        assert auto_merge_allowed(risk, "MEDIUM", revert, "dev") is True
 
-    def test_dev_risk_1_3_allows_merge(self):
-        for risk in [1, 2, 3]:
-            assert auto_merge_allowed(risk, "HIGH", "HIGH", "dev") is True
+    @pytest.mark.parametrize("risk", [1, 2, 3])
+    def test_risk_1_3_high_revert_blocks(self, risk):
+        assert auto_merge_allowed(risk, "LOW", "HIGH", "dev") is False
 
-    def test_dev_risk_4_low_blast_low_revert_allows(self):
+    def test_risk_4_low_low_allows(self):
         assert auto_merge_allowed(4, "LOW", "LOW", "dev") is True
 
-    def test_dev_risk_4_medium_blast_blocks(self):
-        assert auto_merge_allowed(4, "MEDIUM", "LOW", "dev") is False
+    @pytest.mark.parametrize("blast,revert", [("MEDIUM", "LOW"), ("HIGH", "LOW"), ("LOW", "MEDIUM"), ("LOW", "HIGH")])
+    def test_risk_4_otherwise_blocks(self, blast, revert):
+        assert auto_merge_allowed(4, blast, revert, "dev") is False
 
-    def test_dev_risk_4_high_revert_blocks(self):
-        assert auto_merge_allowed(4, "LOW", "HIGH", "dev") is False
-
-    def test_dev_risk_5_always_blocks(self):
+    def test_risk_5_always_blocks(self):
         assert auto_merge_allowed(5, "LOW", "LOW", "dev") is False
 
-    def test_main_branch_never_allows(self):
+    def test_main_never_allows(self):
         assert auto_merge_allowed(1, "LOW", "LOW", "main") is False
-        assert auto_merge_allowed(2, "LOW", "LOW", "main") is False
+        assert auto_merge_allowed(1, "LOW", "LOW", "origin/main") is False
+
+    def test_custom_main_branch_name(self):
+        assert auto_merge_allowed(1, "LOW", "LOW", "trunk", main_branch="trunk") is False
+        assert auto_merge_allowed(1, "LOW", "LOW", "main", main_branch="trunk") is True
 
 
 class TestCalculateRevertCost:
-    """Tests for revert cost calculation from file patterns."""
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".github/workflows/ci.yml",
+            "migrations/0001_init.py",
+            "db/migrations/001.rb",
+            "docker-compose.yml",
+            "schema.prisma",
+            "db/seed.sql",
+            "terraform/main.tf",
+            "package-lock.json",
+            "requirements-dev.txt",
+        ],
+    )
+    def test_defaults_flag_high(self, path):
+        assert calculate_revert_cost([path], {}) == "HIGH"
 
-    def test_high_cost_migrations(self):
-        config = {
-            "risk": {
-                "revert_cost_patterns": {
-                    "HIGH": ["migration", "*.sql", "*.prisma"],
-                    "MEDIUM": []
-                }
-            }
-        }
-        assert calculate_revert_cost(["db/migration_001.sql"], config) == "HIGH"
-        assert calculate_revert_cost(["schema.prisma"], config) == "HIGH"
-
-    def test_medium_cost_configs(self):
-        config = {
-            "risk": {
-                "revert_cost_patterns": {
-                    "HIGH": [],
-                    "MEDIUM": ["config*", "*.yaml", "*.yml"]
-                }
-            }
-        }
-        assert calculate_revert_cost(["config.yaml"], config) == "MEDIUM"
-        assert calculate_revert_cost(["settings.yml"], config) == "MEDIUM"
+    @pytest.mark.parametrize("path", ["settings.py", "config/app.py", ".env", "Dockerfile", "app.yaml"])
+    def test_defaults_flag_medium(self, path):
+        assert calculate_revert_cost([path], {}) == "MEDIUM"
 
     def test_low_cost_default(self):
-        config = {
-            "risk": {
-                "revert_cost_patterns": {
-                    "HIGH": [],
-                    "MEDIUM": []
-                }
-            }
-        }
-        assert calculate_revert_cost(["src/main.py"], config) == "LOW"
-        assert calculate_revert_cost([], config) == "LOW"
+        assert calculate_revert_cost(["src/main.py"], {}) == "LOW"
+        assert calculate_revert_cost([], {}) == "LOW"
+
+    def test_user_patterns_merge_with_defaults(self):
+        config = {"risk": {"revert_cost_patterns": {"HIGH": ["db/seeds/*"], "MEDIUM": []}}}
+        assert calculate_revert_cost(["db/seeds/users.json"], config) == "HIGH"
+        assert calculate_revert_cost([".github/workflows/ci.yml"], config) == "HIGH"
+
+    def test_defaults_opt_out(self):
+        assert calculate_revert_cost([".github/workflows/ci.yml"], NO_DEFAULTS) == "LOW"
+
+    def test_bare_directory_pattern_matches_children(self):
+        config = {"risk": {"use_default_patterns": False, "revert_cost_patterns": {"HIGH": [".github/workflows"]}}}
+        assert calculate_revert_cost([".github/workflows/ci.yml"], config) == "HIGH"
 
     def test_high_priority_over_medium(self):
-        config = {
-            "risk": {
-                "revert_cost_patterns": {
-                    "HIGH": ["*.sql"],
-                    "MEDIUM": ["*.sql"]  # Same pattern in both
-                }
-            }
-        }
+        config = {"risk": {"use_default_patterns": False, "revert_cost_patterns": {"HIGH": ["*.sql"], "MEDIUM": ["*.sql"]}}}
         assert calculate_revert_cost(["data.sql"], config) == "HIGH"
 
-
-class TestRunCmd:
-    """Tests for run_cmd utility."""
-
-    def test_success(self):
-        result = run_cmd("echo hello")
-        assert result == "hello"
-
-    def test_failure_raises(self):
-        with pytest.raises(RuntimeError):
-            run_cmd("exit 1")
+    def test_default_lists_not_mutated(self):
+        before = {k: list(v) for k, v in DEFAULT_REVERT_COST_PATTERNS.items()}
+        calculate_revert_cost(["x"], {"risk": {"revert_cost_patterns": {"HIGH": ["new*"]}}})
+        assert before == DEFAULT_REVERT_COST_PATTERNS
 
 
-class TestEnsureLogDir:
-    """Tests for log directory creation."""
+class TestCommands:
+    def test_run_shell(self):
+        assert run_shell("true") is True
+        assert run_shell("exit 1") is False
 
-    def test_creates_dir(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            log_dir = ensure_log_dir()
-            assert log_dir.exists()
-            assert log_dir.name == "logs"
-            assert log_dir.parent.name == ".agent-guard"
-        finally:
-            os.chdir(original_cwd)
+    def test_run_git_success(self):
+        assert run_git(["--version"]).startswith("git version")
+
+    def test_run_git_failure_raises_guard_error(self):
+        with pytest.raises(GuardError):
+            run_git(["no-such-subcommand"])
 
 
-class TestWriteLog:
-    """Tests for log writing."""
+class TestValidateRef:
+    @pytest.mark.parametrize("name", ["dev", "feat/1-x", "release/v1.2.3"])
+    def test_valid(self, name):
+        assert validate_ref(name) == name
 
-    def test_writes_file(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            log_dir = ensure_log_dir()
-            path = write_log(log_dir, "TEST.md", "# Test\n\nContent")
-            assert path.exists()
-            content = path.read_text()
-            assert "# Test" in content
-            assert "Content" in content
-        finally:
-            os.chdir(original_cwd)
+    @pytest.mark.parametrize("name", ["", "dev; touch PWNED #", "a..b", "-rf", "x y", "a~b", "a:b"])
+    def test_invalid(self, name):
+        with pytest.raises(GuardError):
+            validate_ref(name)
 
 
-class TestLoadConfig:
-    """Tests for config loading."""
+class TestLogsAndConfig:
+    def test_ensure_log_dir(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        log_dir = ensure_log_dir()
+        assert log_dir.is_dir()
+        assert log_dir.parts[-2:] == (".agent-guard", "logs")
 
-    def test_loads_existing(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            config_data = {"test": "value", "num": 42}
-            import json
-            with open(".agent-guard.json", "w") as f:
-                json.dump(config_data, f)
-            loaded = load_config()
-            assert loaded == config_data
-        finally:
-            os.chdir(original_cwd)
+    def test_write_log(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        path = write_log(ensure_log_dir(), "TEST.md", "# Test\n\nContent")
+        assert path.read_text() == "# Test\n\nContent"
 
-    def test_returns_empty_for_missing(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            loaded = load_config()
-            assert loaded == {}
-        finally:
-            os.chdir(original_cwd)
+    def test_load_existing(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".agent-guard.json").write_text(json.dumps({"test": "value"}))
+        assert load_config() == {"test": "value"}
+
+    def test_missing_returns_empty(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        assert load_config() == {}
+
+    def test_invalid_json_raises_guard_error(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".agent-guard.json").write_text("{not json")
+        with pytest.raises(GuardError):
+            load_config()
+
+    def test_branch_names(self):
+        assert branch_names({}) == ("main", "dev")
+        assert branch_names({"branches": {"main": "trunk", "dev": "develop"}}) == ("trunk", "develop")
 
 
-class TestRunVerificationCommands:
-    """Tests for verification command execution."""
+class TestVerification:
+    def test_statuses(self):
+        results = run_verification_commands(
+            {"verification": {"lint_command": "true", "test_command": "exit 1", "build_command": "  "}}
+        )
+        assert results == {"lint_command": "pass", "test_command": "fail", "build_command": "skipped"}
 
-    def test_all_pass(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            config = {
-                "verification": {
-                    "lint_command": "echo lint",
-                    "typecheck_command": "echo typecheck",
-                    "test_command": "echo test",
-                    "build_command": "echo build"
-                }
-            }
-            results = run_verification_commands(config)
-            assert all(results.values())
-            assert results["lint_command"] is True
-        finally:
-            os.chdir(original_cwd)
+    def test_allows_merge_when_configured_and_passing(self):
+        assert verification_allows_merge({"lint_command": "pass", "test_command": "skipped"}) is True
 
-    def test_failure_blocks(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            config = {
-                "verification": {
-                    "lint_command": "exit 1",
-                    "test_command": "echo test"
-                }
-            }
-            results = run_verification_commands(config)
-            assert results["lint_command"] is False
-            assert results["test_command"] is True
-        finally:
-            os.chdir(original_cwd)
+    def test_blocks_on_failure(self):
+        assert verification_allows_merge({"lint_command": "pass", "test_command": "fail"}) is False
 
-    def test_empty_command_skips(self, tmp_path):
-        original_cwd = os.getcwd()
-        os.chdir(tmp_path)
-        try:
-            config = {
-                "verification": {
-                    "lint_command": "",
-                    "test_command": "echo test"
-                }
-            }
-            results = run_verification_commands(config)
-            assert results["lint_command"] is True  # Skipped
-            assert results["test_command"] is True
-        finally:
-            os.chdir(original_cwd)
+    def test_blocks_when_nothing_configured(self):
+        assert verification_allows_merge({"lint_command": "skipped", "test_command": "skipped"}) is False
+        assert verification_allows_merge({}) is False

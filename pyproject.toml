@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Stack-agnostic agent skill enforcing strict Git workflow"
 readme = "README.md"
 license = {file = "LICENSE"}
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
@@ -16,8 +16,11 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py38"
+target-version = "py310"
 line-length = 100
+exclude = [".git", "__pycache__", ".agent-guard"]
+
+[tool.ruff.lint]
 select = [
     "E",   # pycodestyle errors
     "W",   # pycodestyle warnings
@@ -32,14 +35,17 @@ ignore = [
     "E501",  # line too long (handled by line-length)
     "B008",  # function calls in default args
 ]
-exclude = [".git", "__pycache__", ".agent-guard"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*-*.py" = ["N999"]  # hyphenated CLI script names are intentional
 
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
-python_version = "3.8"
+python_version = "3.10"
+mypy_path = "scripts/lib"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
