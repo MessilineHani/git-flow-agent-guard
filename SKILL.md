@@ -5,7 +5,7 @@ description: Stack-agnostic agent skill enforcing strict branch protection, loca
 
 # Git Flow Agent Guard Directive
 
-> **Stack-Agnostic:** This skill does not assume any programming language or framework. The evaluation scripts (`scripts/analyze-pull.py`, `scripts/evaluate-risk.py`) run on Python 3.8+ but analyze YOUR repository using YOUR configured commands. Configure `.agent-guard.json` for your stack.
+> **Stack-Agnostic:** This skill does not assume any programming language or framework. The evaluation scripts (`scripts/analyze-pull.py`, `scripts/evaluate-risk.py`) run on Python 3.10+ but analyze YOUR repository using YOUR configured commands. Configure `.agent-guard.json` for your stack.
 
 ## 1. Branching & Scope Isolation
 - Inspect `.agent-guard.json` at project root for configuration.
@@ -24,25 +24,32 @@ Maintain two persistent local log files before staging or committing:
 
 ## 3. Upstream Pull Synchronization Protocol
 When fetching or pulling remote updates (`dev` or peer branches):
-1. Execute `python scripts/analyze-pull.py --target <branch>` prior to merging/rebasing.
+1. Execute `python3 scripts/analyze-pull.py --target <branch>` prior to merging/rebasing.
+   - Exit `0`: no overlapping files. Exit `1`: overlapping files found, reconcile them. Exit `2`: setup error (no remote, bad branch name). Stop and fix the setup.
 2. Review generated `.agent-guard/logs/LAST_PULL_ANALYSIS.md` for interface breaks, schema updates, or overlapping modified files.
 3. Apply reconciliation adjustments based on the analysis before proceeding.
 
 ## 4. Local CI Pre-Flight Verification
 Run configured verification commands from `.agent-guard.json` (`lint`, `typecheck`, `test`, `build`).
 - **Hard Blocker:** If ANY check fails, fix the issue locally and re-run. DO NOT push broken code or create pull requests.
+- Empty commands are reported as `skipped`, never as passed. If no command is configured, auto-merge is blocked.
 
 ## 5. Dual-Tier Risk Review & Conditional Merging
-Execute `python scripts/evaluate-risk.py` to evaluate the diff relative to `dev` and `main`:
+Execute `python3 scripts/evaluate-risk.py --target dev` to evaluate your changes against `dev`. The script evaluates one target per run; run it again with `--target main` before proposing a release.
+- Changes are measured from the merge-base with the target, so upstream commits on `dev` are not counted as yours.
+- Exit `0`: auto-merge allowed. Exit `1`: human review required. Exit `2`: setup error (missing branch, invalid config). Stop and fix the setup.
 
 ### Decision Matrix for Auto-Merging into `dev`
 - **Squash and Merge Policy:** All merges to `dev` MUST be squashed into a single commit formatted as: `<type>(<scope>): <summary> (#<issue-id>)`.
+- Auto-merge also requires every configured verification command to pass, and at least one to be configured.
 
 | Dev Risk (1-5) | Blast Radius | Revert Cost | Merge Action (`dev`) |
 | :--- | :--- | :--- | :--- |
-| **1 – 3** | LOW / MEDIUM | LOW | **Auto-Merge Allowed** |
-| **4** | LOW | LOW | **Auto-Merge Allowed** (Low blast/revert cost) |
-| **4** | HIGH / ANY | HIGH | **REQUIRES HUMAN REVIEW** |
+| **1 – 3** | ANY | LOW / MEDIUM | **Auto-Merge Allowed** |
+| **1 – 3** | ANY | HIGH | **REQUIRES HUMAN REVIEW** |
+| **4** | LOW | LOW | **Auto-Merge Allowed** |
+| **4** | MEDIUM / HIGH | ANY | **REQUIRES HUMAN REVIEW** |
+| **4** | ANY | MEDIUM / HIGH | **REQUIRES HUMAN REVIEW** |
 | **5** | ANY | ANY | **REQUIRES HUMAN REVIEW** |
 
-> **`main` Direct Push Prohibition:** Merging into `main` requires human sign-off, passing remote CI, and promotion via Release Candidate (`release/vX.Y.Z`) or Feature Flags.
+> **`main` Direct Push Prohibition:** Merging into `main` requires human sign-off, passing remote CI, and promotion via Release Candidate (`release/vX.Y.Z`) or Feature Flags. `evaluate-risk.py --target main` never allows auto-merge.
