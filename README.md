@@ -10,7 +10,7 @@
 
 | Layer | Technology | Stack Dependency |
 |-------|------------|------------------|
-| **Evaluation Engine** | Python 3.8+ | Required only to run the guard scripts |
+| **Evaluation Engine** | Python 3.10+ | Required only to run the guard scripts |
 | **Your Project** | **Any** (Rust, Go, Node, Python, Java, .NET, etc.) | **Zero** — configure your own commands |
 | **Risk Patterns** | Config-driven | Pre-loaded with 30+ patterns across 10+ ecosystems |
 | **Agent Integration** | Prompt/Rule files | Works with any AI agent (Cursor, Windsurf, Claude, Aider, etc.) |
@@ -33,17 +33,18 @@
 
 ### For Non-Technical Users (Recommended) — Zero Config
 
-Run the **bootstrap skill** once — it asks your stack, installs everything, and configures your commands:
-
 ```bash
-# 1. Install bootstrap skill (one-time)
-curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/main/SKILL.bootstrap.md -o .cursorrules  # or .windsurfrules, .claude/skills/bootstrap.md
+# 1. Install (pick your agent: cursor, windsurf, claude, generic).
+#    Existing .cursorrules / .windsurfrules are kept; the guard is appended once.
+curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/main/install.sh | bash -s -- --agent cursor
 
-# 2. Tell your agent: "Run the git-flow-agent-guard-bootstrap skill"
-#    → It will ask your stack, run installer, write YOUR commands to .agent-guard.json
+# 2. Tell your agent: "Follow SKILL.bootstrap.md"
+#    (Claude Code: "Run the git-flow-agent-guard-bootstrap skill")
+#    → It asks your stack, writes YOUR commands to .agent-guard.json,
+#      makes sure a dev branch exists, and verifies the setup.
 
-# 3. After bootstrap says "done", replace bootstrap skill with main skill:
-curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/main/SKILL.md -o .cursorrules  # or your agent's config
+# 3. When it says "done", delete SKILL.bootstrap.md
+#    (Claude Code: also delete .claude/skills/git-flow-agent-guard-bootstrap/)
 ```
 
 > The bootstrap skill (`SKILL.bootstrap.md`) is a one-time setup wizard. Discard it after use.
@@ -53,6 +54,8 @@ curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/main/install.sh | bash
 ```
+
+The installer never overwrites guard scripts that differ from the released version (pass `--force` to overwrite), and adds `.agent-guard/logs/` to your `.gitignore`.
 
 ### Agent-Specific Install
 
@@ -73,14 +76,18 @@ curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/
 ### Manual Install
 
 1. Copy `SKILL.md` into your agent skill directory:
-   - **Cursor:** `.cursorrules`
-   - **Windsurf:** `.windsurfrules`
-   - **Claude Code:** `.claude/skills/git-flow-agent-guard.md`
+   - **Cursor:** append to `.cursorrules`
+   - **Windsurf:** append to `.windsurfrules`
+   - **Claude Code:** `.claude/skills/git-flow-agent-guard/SKILL.md`
    - **Aider/CLI:** Reference in your prompt
 
-2. Copy `.agent-guard.json.template` to `.agent-guard.json` in your repository root.
+2. Copy `scripts/` and `.agent-guard.json.template` into your repository root, and copy the template to `.agent-guard.json`.
 
-3. **Configure YOUR stack-specific commands** inside `.agent-guard.json`:
+3. Add `.agent-guard/logs/` to your `.gitignore`.
+
+4. Create a `dev` branch if you don't have one: `git branch dev main`.
+
+5. **Configure YOUR stack-specific commands** inside `.agent-guard.json`:
 
 ---
 
@@ -114,10 +121,10 @@ curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/
 ```json
 {
   "verification": {
-    "lint_command": "eslint . --ext .ts,.js",
+    "lint_command": "eslint .",
     "typecheck_command": "tsc --noEmit",
     "test_command": "vitest run",
-    "build_command": "tsc && tsc-alias"
+    "build_command": "npm run build"
   }
 }
 ```
@@ -129,7 +136,7 @@ curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/
     "lint_command": "ruff check .",
     "typecheck_command": "mypy .",
     "test_command": "pytest",
-    "build_command": "python -m py_compile $(find . -name '*.py')"
+    "build_command": "python3 -m compileall -q -x '(^|/)(\\.venv|venv|node_modules)/' ."
   }
 }
 ```
@@ -170,7 +177,7 @@ curl -fsSL https://raw.githubusercontent.com/MessilineHani/git-flow-agent-guard/
 }
 ```
 
-> **Tip:** Empty commands (`""`) are skipped. Start with one command and add more as needed.
+> **Tip:** Empty commands (`""`) are reported as `skipped`, not passed. Auto-merge stays blocked until at least one command is configured and every configured command passes.
 
 ---
 
@@ -188,12 +195,16 @@ The skill defines 5 core rules the agent must follow:
 
 ### Decision Matrix (Auto-Merge to `dev`)
 
-| Dev Risk | Blast Radius | Revert Cost | Action |
-|----------|--------------|-------------|--------|
-| 1–3      | ANY          | ANY         | ✅ Auto-merge allowed |
-| 4        | LOW          | LOW         | ✅ Auto-merge allowed |
-| 4        | MEDIUM/HIGH  | ANY         | 👤 Human review required |
-| 5        | ANY          | ANY         | 👤 Human review required |
+| Dev Risk | Blast Radius  | Revert Cost   | Action |
+|----------|---------------|---------------|--------|
+| 1–3      | ANY           | LOW / MEDIUM  | ✅ Auto-merge allowed |
+| 1–3      | ANY           | HIGH          | 👤 Human review required |
+| 4        | LOW           | LOW           | ✅ Auto-merge allowed |
+| 4        | MEDIUM / HIGH | ANY           | 👤 Human review required |
+| 4        | ANY           | MEDIUM / HIGH | 👤 Human review required |
+| 5        | ANY           | ANY           | 👤 Human review required |
+
+Auto-merge also requires every configured verification command to pass, and at least one to be configured.
 
 > **`main` Direct Push Prohibition:** Merging into `main` requires human sign-off, passing remote CI, and promotion via Release Candidate (`release/vX.Y.Z`) or Feature Flags.
 
@@ -211,14 +222,22 @@ The skill defines 5 core rules the agent must follow:
 
 ```bash
 # Check for upstream conflicts before pulling/merging
-python scripts/analyze-pull.py --target dev
+python3 scripts/analyze-pull.py --target dev
 
 # Evaluate risk of current changes vs dev
-python scripts/evaluate-risk.py --target dev
+python3 scripts/evaluate-risk.py --target dev
 
 # Evaluate risk vs main (always blocks auto-merge)
-python scripts/evaluate-risk.py --target main
+python3 scripts/evaluate-risk.py --target main
 ```
+
+Changes are measured from the merge-base with the target branch (committed, uncommitted and untracked files), so upstream commits on `dev` are not counted as yours.
+
+| Exit code | `evaluate-risk.py` | `analyze-pull.py` |
+|-----------|--------------------|-------------------|
+| `0` | Auto-merge allowed | No overlapping files |
+| `1` | Human review required | Overlapping files found |
+| `2` | Setup/input error (missing branch, invalid branch name, bad config) | Setup/input error (no remote, invalid branch name) |
 
 Both scripts write detailed Markdown logs to `.agent-guard/logs/`:
 - `LAST_PULL_ANALYSIS.md` — conflict analysis
@@ -242,25 +261,17 @@ Both scripts write detailed Markdown logs to `.agent-guard/logs/`:
     "build_command": ""
   },
   "risk": {
+    "use_default_patterns": true,
     "revert_cost_patterns": {
-      "HIGH": [
-        "migration", "schema", "*.sql", "*.prisma", "*.proto",
-        "docker-compose*", ".github/workflows/*", "terraform/*",
-        "kubernetes/*", "helm/*", "package-lock.json", "yarn.lock",
-        "pnpm-lock.yaml", "Cargo.lock", "go.sum", "go.mod",
-        "requirements.txt", "pyproject.toml", "Pipfile.lock",
-        "poetry.lock", "pom.xml", "build.gradle*", "*.csproj",
-        "composer.lock", "Gemfile.lock", "mix.lock", "rebar.lock"
-      ],
-      "MEDIUM": [
-        "config*", "settings*", "*.yaml", "*.yml", "*.toml",
-        "*.ini", ".env*", "Dockerfile*", "dockerignore",
-        ".gitignore", ".editorconfig", "Makefile*", "*.mk"
-      ]
+      "HIGH": ["db/seeds/*"],
+      "MEDIUM": ["feature-flags.json"]
     }
   }
 }
 ```
+
+- `branches.main` / `branches.dev` set the branch names the scripts use (default target is `branches.dev`).
+- `revert_cost_patterns` lists are **added to** the built-in defaults below.
 
 ### Revert Cost Patterns (Pre-loaded, Extensible)
 
@@ -268,13 +279,14 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 
 | Ecosystem | HIGH Patterns | MEDIUM Patterns |
 |-----------|---------------|-----------------|
-| **Database** | `migration`, `schema`, `*.sql`, `*.prisma` | — |
-| **Infrastructure** | `terraform/*`, `kubernetes/*`, `helm/*`, `docker-compose*` | `Dockerfile*`, `dockerignore` |
+| **Database** | `*migration*`, `schema`, `schema.*`, `*.sql`, `*.prisma` | — |
+| **Interfaces** | `*.proto` | — |
+| **Infrastructure** | `terraform/*`, `*.tf`, `kubernetes/*`, `k8s/*`, `helm/*`, `docker-compose*`, `compose.yaml`, `compose.yml` | `Dockerfile*`, `.dockerignore` |
 | **CI/CD** | `.github/workflows/*` | — |
-| **Lockfiles** | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`, `requirements.txt`, `pyproject.toml`, `Pipfile.lock`, `poetry.lock`, `pom.xml`, `build.gradle*`, `*.csproj`, `composer.lock`, `Gemfile.lock`, `mix.lock`, `rebar.lock` | — |
-| **Config** | `*.proto` | `*.yaml`, `*.yml`, `*.toml`, `*.ini`, `.env*`, `.gitignore`, `.editorconfig`, `Makefile*` |
+| **Dependencies** | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `Cargo.lock`, `go.sum`, `go.mod`, `requirements*.txt`, `pyproject.toml`, `Pipfile.lock`, `poetry.lock`, `uv.lock`, `pom.xml`, `build.gradle*`, `*.csproj`, `composer.lock`, `Gemfile.lock`, `mix.lock`, `rebar.lock` | — |
+| **Config** | — | `config*`, `settings*`, `*.yaml`, `*.yml`, `*.toml`, `*.ini`, `.env*`, `.gitignore`, `.editorconfig`, `Makefile*`, `*.mk` |
 
-**Add your own patterns** in `.agent-guard.json` — they merge with defaults.
+These defaults are built into `scripts/lib/guard.py`. **Add your own patterns** in `.agent-guard.json` — they are merged with the defaults. Set `"risk": {"use_default_patterns": false}` to use only your own. A bare directory pattern such as `terraform` matches everything below that directory.
 
 ---
 
@@ -284,12 +296,12 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 
 | Threat | Mitigation |
 |--------|------------|
-| **Command Injection** | Scripts use fixed `git` commands; user input only via `--target` (validated by Git) |
+| **Command Injection** | Git is called with argument lists, never through a shell. `--target` is checked with `git check-ref-format --branch` first. Only your own verification commands run through a shell. |
 | **Path Traversal** | All paths resolved via `pathlib.Path`; logs written to `.agent-guard/logs/` only |
 | **Config Tampering** | `.agent-guard.json` is local (gitignored); template is versioned |
 | **Supply Chain** | Zero runtime dependencies — only Python stdlib |
 | **Log Injection** | Logs are Markdown; user-controlled data escaped via f-strings |
-| **Privilege Escalation** | Scripts run with user's permissions; no sudo, no network calls |
+| **Privilege Escalation** | Scripts run with user's permissions; no sudo |
 
 ### Secure Usage Checklist
 
@@ -300,13 +312,14 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 - [ ] Audit `revert_cost_patterns` for your project's critical files
 
 ### What the Scripts CAN Do
-- Run `git` read operations (`diff`, `log`, `merge-base`, `rev-parse`)
+- Run `git` read operations (`diff`, `merge-base`, `rev-parse`, `ls-files`)
+- Run `git fetch` (`analyze-pull.py` only — this is the one network access)
 - Execute YOUR configured verification commands (lint, test, build)
 - Write Markdown logs to `.agent-guard/logs/`
 
 ### What the Scripts CANNOT Do
 - Push, commit, or modify Git history
-- Access network (no HTTP, no Git remote writes)
+- Push or otherwise write to a Git remote
 - Read files outside the repository
 - Execute arbitrary code beyond your configured commands
 
@@ -318,7 +331,7 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 |-------|---------------|--------|
 | Cursor | `.cursorrules` append | ✅ Tested |
 | Windsurf | `.windsurfrules` append | ✅ Tested |
-| Claude Code | `.claude/skills/` | ✅ Tested |
+| Claude Code | `.claude/skills/git-flow-agent-guard/SKILL.md` | ✅ Tested |
 | Aider | Prompt reference | ✅ Compatible |
 | Generic CLI | Manual prompt | ✅ Compatible |
 
@@ -330,7 +343,7 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 > **Users of the skill do NOT need any of this.** Your project uses YOUR commands from `.agent-guard.json` — not ruff/mypy/pytest.
 
 ### Requirements
-- Python 3.8+
+- Python 3.10+
 
 ### Running Verification Locally
 
@@ -339,14 +352,15 @@ The risk engine classifies changed files to determine revert cost. Patterns cove
 pip install ruff mypy pytest pytest-cov
 
 # Run all checks
-ruff check scripts/
-mypy scripts/lib/guard.py
+ruff check scripts/ tests/
+mypy scripts/
+shellcheck install.sh
 pytest tests/ -v
-python -m py_compile scripts/analyze-pull.py scripts/evaluate-risk.py scripts/lib/guard.py
+python3 -m py_compile scripts/analyze-pull.py scripts/evaluate-risk.py scripts/lib/guard.py
 
-# Self-check
-python scripts/evaluate-risk.py --target dev
-python scripts/analyze-pull.py --target main
+# Self-check (exit 1 means "review required", not a failure)
+python3 scripts/evaluate-risk.py --target dev
+python3 scripts/analyze-pull.py --target main
 ```
 
 ### Running Tests
@@ -382,7 +396,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 1. Fork and create a feature branch from `dev`
 2. Make changes following the `SKILL.md` directives
-3. Run `python scripts/evaluate-risk.py --target dev` — must pass
+3. Run `python3 scripts/evaluate-risk.py --target dev` — must not exit `2`
 4. Open PR to `dev`
 
 ---
